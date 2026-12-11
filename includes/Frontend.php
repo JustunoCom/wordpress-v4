@@ -43,38 +43,37 @@ function ju4_action_woocommerce_thankyou($order_get_id)
 {
     $code = '';
     $order_id = absint($order_get_id);
-    if ($order_id > 0) {
-        $order = wc_get_order($order_id);
+    $order = $order_id > 0 ? wc_get_order($order_id) : false;
+    if ($order) {
         $cartItems = [];
         foreach ($order->get_items() as $item) {
-            $cartItems[] = '{
-                            productID:' . $item->get_product_id() . ',
-                            variationID:' . ($item->get_variation_id() > 0 ? $item->get_variation_id() : $item->get_product_id()) . ',
-                            sku:' . json_encode($item->get_product()->get_sku()) . ',
-                            name:' . json_encode($item->get_name()) . ',
-                            qty:' . floatval($item->get_quantity()) . ',
-                            price:' . floatval($item->get_total()) . '
-                        }';
+            $product = $item->get_product();
+            $cartItems[] = [
+                'productID' => absint($item->get_product_id()),
+                'variationID' => absint($item->get_variation_id() > 0 ? $item->get_variation_id() : $item->get_product_id()),
+                'sku' => $product ? (string) $product->get_sku() : '',
+                'name' => (string) $item->get_name(),
+                'qty' => floatval($item->get_quantity()),
+                'price' => floatval($item->get_total()),
+            ];
         }
 
-        $coupons = '';
-        if (method_exists($order, 'get_used_coupons')) {
-            $coupons = $order->get_used_coupons();
-        } else {
+        if (method_exists($order, 'get_coupon_codes')) {
             $coupons = $order->get_coupon_codes();
+        } else {
+            $coupons = $order->get_used_coupons();
         }
-        $code .= '
-        ju4app("order", {
-            orderID: "' . $order->get_id() . '", 
-            grandTotal:' . floatval($order->get_total()) . ',
-            subTotal:' . floatval($order->get_subtotal()) . ',
-            tax:' . floatval($order->get_total_tax()) . ',
-            shipping:' . floatval($order->get_shipping_total()) . ',
-            discount: ' . floatval($order->get_discount_total()) . ',
-            currency: "' . $order->get_currency() . '",
-            discountCodes: ' . json_encode($coupons) . ',
-            cartItems:[' . join(",", $cartItems) . '],
-        });';
+        $code .= 'ju4app("order", ' . Integrations\ju4_JustWooCommerce::js([
+            'orderID' => (string) $order->get_id(),
+            'grandTotal' => floatval($order->get_total()),
+            'subTotal' => floatval($order->get_subtotal()),
+            'tax' => floatval($order->get_total_tax()),
+            'shipping' => floatval($order->get_shipping_total()),
+            'discount' => floatval($order->get_discount_total()),
+            'currency' => (string) $order->get_currency(),
+            'discountCodes' => array_values((array) $coupons),
+            'cartItems' => $cartItems,
+        ]) . ');';
     }
     echo '<script type="text/javascript">' . $code . '</script>';
 }
@@ -92,37 +91,8 @@ function my_custom_add_to_cart_action($cart_item_key, $product_id, $quantity, $v
 
 function ju4_action_cart_tracking()
 {
-    $code = '';
-    $cart = \WC()->cart;
-    $totals = $cart->get_totals();
-    $code .= 'ju4app("cart", {
-	total:' . $totals['total'] . ',
-	subtotal:' . $totals['subtotal'] . ',
-	tax:' . $totals['total_tax'] . ',
-	shipping:' . $totals['shipping_total'] . ',
-	currency:"' . get_woocommerce_currency() . '",
-	}
-);';
-    $cartItems = $cart->get_cart_contents();
-    if (count($cartItems) > 0) {
-        $code .= "ju4app('cartItems', [";
-        foreach ($cart->get_cart() as $key => $item) {
-            $cartItem = $cart->get_cart_item($key);
-            $attrs = '';
-            if ($cartItem['variation_id'] > 0) {
-                foreach ($cartItem['variation'] as $key => $value) {
-                    $attrs .= str_replace('attribute_', '', str_replace('pa_', '', $key)) . ": '{$value}', ";
-                }
-            }
-            $variationId = $cartItem['variation_id'] > 0 ? $cartItem['variation_id'] : $cartItem['product_id'];
-            $product = $cartItem['data'];
-            $p = floatval($product->get_price());
-            $code .= "
-{ productID: '{$cartItem['product_id']}', variationID: '{$variationId}', sku:" . json_encode($product->get_sku()) . ", qty: {$cartItem['quantity']}, price: {$p}},";
-        }
-        $code = substr($code, 0, -1);
-        $code .= "])";
-    }
+    $woo = new Integrations\ju4_JustWooCommerce();
+    $code = $woo->getCartTrackingCode();
     wp_add_inline_script('jquery', 'setTimeout(function(){' . $code . '}, 2000);');
 }
 

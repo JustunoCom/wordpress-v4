@@ -346,10 +346,23 @@ if (!class_exists('ju4_JustWooCommerce')) {
             );
         }
 
+        /**
+         * Served without authentication, so only return products a shopper
+         * could already see on the storefront: published, not password
+         * protected and not hidden from the catalog.
+         */
         public function getSingleProduct($id)
         {
             $thumbSize = 'medium';
-            $product = wc_get_product($id);
+            $product = wc_get_product(absint($id));
+            if (
+                !$product
+                || $product->get_status() !== 'publish'
+                || $product->get_post_password() !== ''
+                || $product->get_catalog_visibility() === 'hidden'
+            ) {
+                return null;
+            }
             return $this->mapProductData($product, $thumbSize);
         }
 
@@ -424,9 +437,9 @@ if (!class_exists('ju4_JustWooCommerce')) {
             } else if (is_product()) {
                 global $post;
                 $code .= 'ju4app("local","pageType","product");';
-                $code .= 'ju4app("local","prodId","' . $post->ID . '");';
+                $code .= 'ju4app("local","prodId","' . absint($post->ID) . '");';
                 $code .= 'window._jupagetype="product";';
-                $code .= 'window._juprodId="' . $post->ID . '";';
+                $code .= 'window._juprodId="' . absint($post->ID) . '";';
             } else if (is_cart()) {
                 $code .= 'ju4app("local","pageType","cart");';
                 $code .= 'window._jupagetype="cart";';
@@ -437,41 +450,59 @@ if (!class_exists('ju4_JustWooCommerce')) {
 
             if (is_user_logged_in()) {
                 $current_user = wp_get_current_user();
-                $code .= 'ju4app("local","custId","' . $current_user->user_email . '");';
-                $code .= 'window._jucustId="' . $current_user->user_email . '";';
+                $email = self::js($current_user->user_email);
+                $code .= 'ju4app("local","custId",' . $email . ');';
+                $code .= 'window._jucustId=' . $email . ';';
             }
 
+            return $code . $this->getCartTrackingCode();
+        }
+
+        public function getCartTrackingCode()
+        {
+            $code = '';
             $cart = \WC()->cart;
+            if (!$cart) {
+                return $code;
+            }
             $totals = $cart->get_totals();
-            $code .= 'ju4app("cart", {
-	total:' . $totals['total'] . ',
-	subtotal:' . $totals['subtotal'] . ',
-	tax:' . $totals['total_tax'] . ',
-	shipping:' . $totals['shipping_total'] . ',
-	currency:"' . get_woocommerce_currency() . '",
-	}
-);';
+            $code .= 'ju4app("cart", ' . self::js([
+                'total' => floatval($totals['total']),
+                'subtotal' => floatval($totals['subtotal']),
+                'tax' => floatval($totals['total_tax']),
+                'shipping' => floatval($totals['shipping_total']),
+                'currency' => get_woocommerce_currency(),
+            ]) . ');';
             $cartItems = $cart->get_cart_contents();
             if (count($cartItems) > 0) {
-                $code .= "ju4app('cartItems', [";
+                $items = [];
                 foreach ($cart->get_cart() as $key => $item) {
                     $cartItem = $cart->get_cart_item($key);
-                    $attrs = '';
-                    if ($cartItem['variation_id'] > 0) {
-                        foreach ($cartItem['variation'] as $key => $value) {
-                            $attrs .= str_replace('attribute_', '', str_replace('pa_', '', $key)) . ": '{$value}', ";
-                        }
-                    }
                     $variationId = $cartItem['variation_id'] > 0 ? $cartItem['variation_id'] : $cartItem['product_id'];
                     $product = $cartItem['data'];
-                    $p = floatval($product->get_price());
-                    $code .= "
-{ productID: '{$cartItem['product_id']}', variationID: '{$variationId}', sku:'{$product->get_sku()}', qty: {$cartItem['quantity']}, price: {$p}},";
+                    $items[] = [
+                        'productID' => (string) absint($cartItem['product_id']),
+                        'variationID' => (string) absint($variationId),
+                        'sku' => (string) $product->get_sku(),
+                        'qty' => floatval($cartItem['quantity']),
+                        'price' => floatval($product->get_price()),
+                    ];
                 }
-                $code = substr($code, 0, -1);
-                $code .= "])";
+                $code .= "ju4app('cartItems', " . self::js($items) . ");";
             }
             return $code;
+        }
+
+        /**
+         * Encode a value as a JavaScript literal that is safe to place inside
+         * an inline <script> block. Store data (SKUs, names, emails) is never
+         * interpolated into JS source directly.
+         */
+        public static function js($value)
+        {
+            $flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE;
+            $json = function_exists('wp_json_encode') ? wp_json_encode($value, $flags) : json_encode($value, $flags);
+            return $json === false ? 'null' : $json;
         }
 
         public function has_verbose($type)

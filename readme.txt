@@ -64,3 +64,5 @@ Then activate the plugin through the 'Plugins' menu in WordPress. You will need 
 * Fixed issue with base url
 = 4.1.0 =
 * Fixed issue product name/sku json escaping
+= 4.1.1 =
+* Security hardening: sync endpoint authentication, output escaping, product visibility checks

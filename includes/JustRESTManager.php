@@ -14,15 +14,39 @@ if (!class_exists('ju4_JustRESTManager')) {
             $this->JustWooService = new ju4_JustWooCommerce();
         }
 
-        public function verifyWooCommerceToken($haders)
+        /**
+         * Request types that may be served without the sync token.
+         *  - cart: returns only the requesting visitor's own session cart.
+         *  - product-single: returns only published, publicly visible products
+         *    (see ju4_JustWooCommerce::getSingleProduct).
+         */
+        private static $publicTypes = ['cart', 'product-single'];
+
+        public function verifyWooCommerceToken($headers)
         {
-            if ($_GET['type'] == 'cart' || $_GET['type'] == 'product-single') {
+            $type = isset($_GET['type']) ? (string) $_GET['type'] : '';
+            if (in_array($type, self::$publicTypes, true)) {
                 return true;
-            } else if (isset($haders['HTTP_AUTHORIZATION'])) {
-                return str_replace("Bearer ", "", $haders['HTTP_AUTHORIZATION']) == get_option('ju4_justuno_woocommerce_token');
             }
 
-            return false;
+            $expected = get_option('ju4_justuno_woocommerce_token');
+            // Never authenticate against a missing or empty token.
+            if (!is_string($expected) || $expected === '') {
+                return false;
+            }
+
+            $header = '';
+            if (!empty($headers['HTTP_AUTHORIZATION'])) {
+                $header = (string) $headers['HTTP_AUTHORIZATION'];
+            } else if (!empty($headers['REDIRECT_HTTP_AUTHORIZATION'])) {
+                $header = (string) $headers['REDIRECT_HTTP_AUTHORIZATION'];
+            }
+            $provided = trim(preg_replace('/^Bearer\s+/i', '', $header));
+            if ($provided === '') {
+                return false;
+            }
+
+            return hash_equals($expected, $provided);
         }
 
         public function entertainCall()
@@ -30,6 +54,9 @@ if (!class_exists('ju4_JustRESTManager')) {
             try {
                 try {
                     $request = $_GET;
+                    if (!isset($request['type'])) {
+                        $request['type'] = '';
+                    }
                     $data = [];
                     $isVerifiedToken = $this->verifyWooCommerceToken($_SERVER);
                     if ($isVerifiedToken === true) {
@@ -66,17 +93,19 @@ if (!class_exists('ju4_JustRESTManager')) {
                     echo json_encode(['message' => 'Invalid token.']);
                     exit;
                 } catch (\Exception $e) {
-                    if ($_GET['debug'] == true) {
-                        print_r($e);
-                        exit;
-                    }
+                    $this->respondServerError();
                 }
             } catch (\Error $e) {
-                if ($_GET['debug'] == true) {
-                    print_r($e);
-                    exit;
-                }
+                $this->respondServerError();
             }
+        }
+
+        private function respondServerError()
+        {
+            // Never echo exception details: they expose server paths and internals.
+            http_response_code(500);
+            echo json_encode(['message' => 'Internal error.']);
+            exit;
         }
 
         public function getVerboseData($data)
@@ -129,7 +158,13 @@ if (!class_exists('ju4_JustRESTManager')) {
         public function getSingleProduct($data)
         {
             if (class_exists('woocommerce')) {
-                return $this->JustWooService->getSingleProduct($data["id"]);
+                $product = $this->JustWooService->getSingleProduct(isset($data["id"]) ? $data["id"] : 0);
+                if ($product === null) {
+                    http_response_code(404);
+                    echo json_encode(['message' => 'Product not found.']);
+                    exit;
+                }
+                return $product;
             }
             header("HTTP/1.1 401 Unauthorized");
             echo json_encode(['message' => 'No Ecommerce plugin such as WooCommerce is active.']);
